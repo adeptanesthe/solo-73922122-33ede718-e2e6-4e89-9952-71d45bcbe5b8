@@ -7,11 +7,18 @@ Domain summary
   pays a fixed integer rent per block.
 * Rent of block B belongs to the holder at the *end* of block B.  A transfer
   registered at block B takes effect at block B (new holder earns B's rent).
-* Transfers and early terminations are accepted in non-decreasing block order;
-  several transfers may occur in the same block.
-* A transfer never interrupts the tenant's usage.  Termination or expiry stops
-  usage and rent from that block on.  Early termination refunds the unexpired
-  prepaid remainder.
+* Transfers, tenant handovers and early terminations are accepted in
+  non-decreasing block order; several changes may occur in the same block and
+  take effect in intake order within it.
+* A transfer never interrupts the tenant's usage.  A *handover* passes the
+  prepaid tenancy itself from one tenant to another: the new tenant gets the
+  remaining usage right and the right to the early-termination refund.  A
+  handover is accepted only while the lease is active and the surrendering
+  tenant is the tenant at that block.  Handover-only blocks never split a rent
+  segment (rent still follows the NFT holder).
+* Termination or expiry stops usage and rent from that block on.  Early
+  termination refunds the unexpired prepaid remainder to the tenant registered
+  on the termination event (the tenant at registration time).
 * The operator advances a confirmed height.  Blocks at or below it are frozen
   (no new changes accepted there).  Pending changes registered at blocks within
   the newly confirmed range are included in that confirmation's rent
@@ -48,6 +55,7 @@ TENANT = "tenant-lin"
 
 PENDING = "pending"
 CONFIRMED = "confirmed"
+HANDOVER = "handover"
 
 DEFAULT_DB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "npcg.db")
 DB_PATH = os.environ.get("NPCG_DB", DEFAULT_DB)
@@ -100,17 +108,25 @@ def init_db(conn: sqlite3.Connection) -> None:
 
         -- Accepted changes.  Processing order is (block_no, id); intake
         -- enforces non-decreasing block_no but allows several per block.
+        -- transfer: NFT changes holder (new_holder); handover: tenancy passes
+        -- from from_tenant to to_tenant; terminate: the tenant in `tenant`
+        -- ends the lease at block_no.
         CREATE TABLE IF NOT EXISTS events (
             id          INTEGER PRIMARY KEY AUTOINCREMENT,
             block_no    INTEGER NOT NULL,
-            kind        TEXT NOT NULL CHECK (kind IN ('transfer', 'terminate')),
+            kind        TEXT NOT NULL CHECK (kind IN
+                        ('transfer', 'handover', 'terminate')),
             new_holder  TEXT,
             tenant      TEXT,
+            from_tenant TEXT,
+            to_tenant   TEXT,
             state       TEXT NOT NULL CHECK (state IN ('pending', 'confirmed')),
             created_seq INTEGER NOT NULL
         );
         CREATE INDEX IF NOT EXISTS ix_events_block ON events(block_no, id);
         CREATE INDEX IF NOT EXISTS ix_events_state ON events(state);
+        CREATE INDEX IF NOT EXISTS ix_events_tenant
+            ON events(block_no, kind, id);
 
         CREATE TABLE IF NOT EXISTS settings (
             key   TEXT PRIMARY KEY,
@@ -157,6 +173,67 @@ def init_db(conn: sqlite3.Connection) -> None:
     )
 
 
+def _table_columns(conn, table: str) -> set:
+    return {r["name"] for r in conn.execute(
+        f"PRAGMA table_info({table})"
+    ).fetchall()}
+
+
+def migrate_db(conn: sqlite3.Connection) -> None:
+    """Upgrade an older ledger in place; keeps every existing row.
+
+    The pre-handover schema lacks the from_tenant/to_tenant columns and its
+    CHECK constraint only knows transfer/terminate.  SQLite cannot alter a
+    CHECK, so the events table is rebuilt (FKs off, then verified).
+    """
+    cols = _table_columns(conn, "events")
+    if not cols or {"from_tenant", "to_tenant"} <= cols:
+        return
+    conn.execute("PRAGMA foreign_keys = OFF")
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(
+            """
+            CREATE TABLE events_new (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                block_no    INTEGER NOT NULL,
+                kind        TEXT NOT NULL CHECK (kind IN
+                            ('transfer', 'handover', 'terminate')),
+                new_holder  TEXT,
+                tenant      TEXT,
+                from_tenant TEXT,
+                to_tenant   TEXT,
+                state       TEXT NOT NULL CHECK (state IN ('pending', 'confirmed')),
+                created_seq INTEGER NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            "INSERT INTO events_new"
+            "(id, block_no, kind, new_holder, tenant, from_tenant, to_tenant,"
+            " state, created_seq) SELECT id, block_no, kind, new_holder,"
+            " tenant, NULL, NULL, state, created_seq FROM events"
+        )
+        conn.execute("DROP TABLE events")
+        conn.execute("ALTER TABLE events_new RENAME TO events")
+        conn.execute(
+            "CREATE INDEX ix_events_block ON events(block_no, id)"
+        )
+        conn.execute("CREATE INDEX ix_events_state ON events(state)")
+        conn.execute(
+            "CREATE INDEX ix_events_tenant ON events(block_no, kind, id)"
+        )
+        conn.execute("COMMIT")
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
+    finally:
+        conn.execute("PRAGMA foreign_keys = ON")
+    bad = conn.execute("PRAGMA foreign_key_check").fetchall()
+    if bad:
+        raise RuntimeError(f"migration left broken foreign keys: {bad}")
+
+
 def seed_demo(conn: sqlite3.Connection) -> None:
     """Install the built-in NFT, lease and confirmation floor exactly once."""
     conn.execute(
@@ -178,6 +255,7 @@ def seed_demo(conn: sqlite3.Connection) -> None:
 def bootstrap(db_path: str | None = None) -> None:
     with closing(connect(db_path)) as conn:
         init_db(conn)
+        migrate_db(conn)
         seed_demo(conn)
 
 
@@ -245,6 +323,30 @@ def state_at(conn, block_no: int):
     return holder, active
 
 
+def tenant_at(conn, block_no: int):
+    """Tenant entitled to use the lease at the end of ``block_no``.
+
+    Only handover events change the tenancy, so the answer comes from the
+    latest handover at or below the block (indexed lookup) — querying a tenant
+    never replays every handover.  Returns None once the lease has terminated.
+    """
+    lease = _lease(conn)
+    term = conn.execute(
+        "SELECT MIN(block_no) AS b FROM events"
+        " WHERE kind = 'terminate' AND block_no <= ?",
+        (block_no,),
+    ).fetchone()["b"]
+    if term is not None:
+        return None
+    row = conn.execute(
+        "SELECT to_tenant FROM events"
+        " WHERE kind = 'handover' AND block_no <= ?"
+        " ORDER BY block_no DESC, id DESC LIMIT 1",
+        (block_no,),
+    ).fetchone()
+    return row["to_tenant"] if row else lease["tenant"]
+
+
 def lease_status(conn, block_no: int) -> str:
     """Human-readable lease usability at block ``block_no``."""
     lease = _lease(conn)
@@ -269,6 +371,7 @@ def rent_for_block(conn, block_no: int) -> int:
 
 def block_info(conn, block_no: int) -> dict:
     holder, active = state_at(conn, block_no)
+    tenant = tenant_at(conn, block_no) if active else None
     lease = _lease(conn)
     evs = conn.execute(
         "SELECT * FROM events WHERE block_no = ? ORDER BY id", (block_no,)
@@ -276,6 +379,7 @@ def block_info(conn, block_no: int) -> dict:
     return {
         "block_no": block_no,
         "holder": holder,
+        "tenant": tenant,
         "lease_active": active,
         "usable": active
         and lease["start_block"] <= block_no <= lease_end_block(lease),
@@ -346,7 +450,10 @@ def _materialise(conn, from_block: int, to_block: int) -> int:
     window = [
         ev for ev in all_events(conn)
         if from_block <= ev["block_no"] <= to_block
+        and ev["kind"] in ("transfer", "terminate")
     ]
+    # Handover blocks are deliberately absent from the window: they move the
+    # tenancy but not the holder, so they never split a rent interval.
 
     created = 0
     cursor = from_block
@@ -465,17 +572,68 @@ def record_transfer(conn, block_no: int, new_holder: str) -> None:
         )
 
 
+def _termination_block(conn):
+    return conn.execute(
+        "SELECT MIN(block_no) AS b FROM events WHERE kind = 'terminate'"
+    ).fetchone()["b"]
+
+
+def record_handover(conn, block_no: int, from_tenant: str,
+                    to_tenant: str) -> dict:
+    """Pass the prepaid tenancy from one tenant to another at ``block_no``.
+
+    Same block-height rules as transfers and termination apply.  A handover is
+    rejected (the books stay unchanged) when the block is already frozen, the
+    lease has already terminated (including a termination registered earlier
+    in the same block), it is past the lease end, the surrendering address is
+    not the current tenant, or both addresses are identical.
+    """
+    _intake_checks(conn, block_no)
+    from_tenant = (from_tenant or "").strip()
+    to_tenant = (to_tenant or "").strip()
+    if not from_tenant:
+        raise ValueError("from_tenant required")
+    if not to_tenant:
+        raise ValueError("to_tenant required")
+    if from_tenant == to_tenant:
+        raise ValueError("from_tenant and to_tenant must differ")
+    lease = _lease(conn)
+    if block_no > lease_end_block(lease):
+        raise ValueError("lease has already expired at that block")
+    if _termination_block(conn) is not None:
+        raise ValueError("lease already terminated; handover not accepted")
+    current = tenant_at(conn, block_no)
+    if current != from_tenant:
+        raise ValueError(
+            f"only the current tenant may hand over the lease:"
+            f" expected {current}, got {from_tenant}"
+        )
+    with tx(conn):
+        conn.execute(
+            "INSERT INTO events(block_no, kind, new_holder, tenant,"
+            " from_tenant, to_tenant, state, created_seq)"
+            " VALUES (?, 'handover', NULL, NULL, ?, ?, ?, ?)",
+            (block_no, from_tenant, to_tenant, PENDING, _next_seq(conn)),
+        )
+    return {"block_no": block_no, "from_tenant": from_tenant,
+            "to_tenant": to_tenant}
+
+
 def record_terminate(conn, block_no: int, tenant: str) -> dict:
     _intake_checks(conn, block_no)
     lease = _lease(conn)
-    if (tenant or "").strip() != lease["tenant"]:
-        raise ValueError("only the lease tenant may terminate the lease")
     if block_no > lease_end_block(lease):
         raise ValueError("lease has already expired at that block")
-    if conn.execute(
-        "SELECT COUNT(*) AS n FROM events WHERE kind = 'terminate'"
-    ).fetchone()["n"]:
+    if _termination_block(conn) is not None:
         raise ValueError("lease already terminated")
+    # Accepted against the tenant registered at intake time (after any
+    # handovers at or below this block), not the original lease.tenant.
+    current = tenant_at(conn, block_no)
+    if (tenant or "").strip() != current:
+        raise ValueError(
+            f"only the current tenant may terminate the lease:"
+            f" expected {current}"
+        )
     with tx(conn):
         conn.execute(
             "INSERT INTO events(block_no, kind, new_holder, tenant, state,"
@@ -485,6 +643,7 @@ def record_terminate(conn, block_no: int, tenant: str) -> dict:
     remaining = max(0, lease_end_block(lease) - block_no + 1)
     return {
         "block_no": block_no,
+        "tenant": tenant.strip(),
         "refund_blocks": remaining,
         "refund": remaining * lease["rent_per_block"],
     }
@@ -600,6 +759,8 @@ def create_app(db_path: str | None = None) -> Flask:
         latest = max(conf, last_event_block(conn))
         settled_holder, settled_active = state_at(conn, conf)
         live_holder, live_active = state_at(conn, latest)
+        settled_tenant = tenant_at(conn, conf) if settled_active else None
+        live_tenant = tenant_at(conn, latest) if live_active else None
         end = lease_end_block(lease)
         term = conn.execute(
             "SELECT * FROM events WHERE kind = 'terminate' ORDER BY id LIMIT 1"
@@ -617,9 +778,11 @@ def create_app(db_path: str | None = None) -> Flask:
             "confirmed": conf,
             "latest_block": latest,
             "settled_holder": settled_holder,
+            "settled_tenant": settled_tenant,
             "settled_active": settled_active,
             "settled_status": lease_status(conn, conf),
             "live_holder": live_holder,
+            "live_tenant": live_tenant,
             "live_active": live_active,
             "live_status": lease_status(conn, latest),
             "events": all_events(conn),
@@ -661,6 +824,20 @@ def create_app(db_path: str | None = None) -> Flask:
         try:
             b = int(request.form.get("block_no", ""))
             record_transfer(conn, b, request.form.get("new_holder", ""))
+        except ValueError as e:
+            return render_template("index.html", **{**dashboard(), "error": str(e)}), 400
+        return flash_redirect("index")
+
+    @app.post("/handover")
+    def handover_form():
+        conn = db()
+        try:
+            b = int(request.form.get("block_no", ""))
+            record_handover(
+                conn, b,
+                request.form.get("from_tenant", ""),
+                request.form.get("to_tenant", ""),
+            )
         except ValueError as e:
             return render_template("index.html", **{**dashboard(), "error": str(e)}), 400
         return flash_redirect("index")
@@ -739,6 +916,8 @@ def create_app(db_path: str | None = None) -> Flask:
         latest = max(conf, last_event_block(conn))
         settled_holder, settled_active = state_at(conn, conf)
         live_holder, live_active = state_at(conn, latest)
+        settled_tenant = tenant_at(conn, conf) if settled_active else None
+        live_tenant = tenant_at(conn, latest) if live_active else None
         return jsonify({
             "item": dict(_item(conn)),
             "lease": dict(lease),
@@ -748,12 +927,14 @@ def create_app(db_path: str | None = None) -> Flask:
             "settled": {
                 "block": conf,
                 "holder": settled_holder,
+                "tenant": settled_tenant,
                 "lease_active": settled_active,
                 "status": lease_status(conn, conf),
             },
             "live": {
                 "block": latest,
                 "holder": live_holder,
+                "tenant": live_tenant,
                 "lease_active": live_active,
                 "status": lease_status(conn, latest),
             },
@@ -781,6 +962,19 @@ def create_app(db_path: str | None = None) -> Flask:
         except (KeyError, TypeError, ValueError) as e:
             return jsonify({"ok": False, "error": str(e)}), 400
         return jsonify({"ok": True})
+
+    @app.post("/api/handover")
+    def api_handover():
+        try:
+            data = payload()
+            res = record_handover(
+                db(), int(data["block_no"]),
+                data.get("from_tenant", ""),
+                data.get("to_tenant", ""),
+            )
+        except (KeyError, TypeError, ValueError) as e:
+            return jsonify({"ok": False, "error": str(e)}), 400
+        return jsonify({"ok": True, **res})
 
     @app.post("/api/terminate")
     def api_terminate():

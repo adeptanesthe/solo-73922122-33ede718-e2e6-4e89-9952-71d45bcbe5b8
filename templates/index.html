@@ -26,12 +26,14 @@
       <span>确认高度</span><b>{{ confirmed }}</b>
       <span>最新登记块</span><b>{{ latest_block }}</b>
       <span>确认口径持有人</span><b class="addr">{{ settled_holder or "—" }}</b>
+      <span>确认口径租客</span><b class="addr">{{ settled_tenant or "—" }}</b>
       <span>确认口径租约</span>
         {% if settled_status == 'active' %}<b><span class="pill good">可使用</span></b>
         {% elif settled_status == 'terminated' %}<b><span class="pill bad">已退租停用</span></b>
         {% elif settled_status == 'expired' %}<b><span class="pill warn">已到期</span></b>
         {% else %}<b><span class="pill dim">{{ settled_status }}</span></b>{% endif %}
       <span>当前持有人</span><b class="addr">{{ live_holder or "—" }}</b>
+      <span>当前租客</span><b class="addr">{{ live_tenant or "—" }}</b>
       <span>当前租约</span>
         {% if live_status == 'active' %}<b><span class="pill good">可使用</span></b>
         {% elif live_status == 'terminated' %}<b><span class="pill bad">已退租停用</span></b>
@@ -55,6 +57,18 @@
   </div>
 
   <div class="card">
+    <h2>租客交接（预付租约转手）</h2>
+    <form class="inline" method="post" action="{{ url_for('handover_form') }}">
+      <input name="block_no" type="number" min="1" placeholder="块高" required style="width:100px">
+      <input name="from_tenant" placeholder="交出方租客地址" value="{{ live_tenant or '' }}" required style="flex:1;min-width:140px">
+      <input name="to_tenant" placeholder="接手方租客地址" required style="flex:1;min-width:140px">
+      <button type="submit">登记交接</button>
+    </form>
+    <p class="hint">仅当租约仍有效、交出方为该块当前租客时受理；同块可连续交接，按入账先后生效。
+    退租已先登记或该块已冻结则退回不记账；交接只移转使用权与退款资格，不切分租金区间。</p>
+  </div>
+
+  <div class="card">
     <h2>推进确认 / 提前退租</h2>
     <form class="inline" method="post" action="{{ url_for('confirm_form') }}">
       <input name="height" type="number" min="0" placeholder="确认到块高" required style="width:150px">
@@ -62,10 +76,10 @@
     </form>
     <form class="inline" method="post" action="{{ url_for('terminate_form') }}" style="margin-top:10px">
       <input name="block_no" type="number" min="1" placeholder="退租块高" required style="width:130px">
-      <input name="tenant" placeholder="租客地址" value="{{ lease.tenant }}" required style="flex:1;min-width:150px">
+      <input name="tenant" placeholder="租客地址" value="{{ live_tenant or lease.tenant }}" required style="flex:1;min-width:150px">
       <button class="ghost" type="submit">提前退租</button>
     </form>
-    <p class="hint">确认范围内的未确认登记会一并计入本次租金；已确认块不再接收变动。</p>
+    <p class="hint">按登记时的当前租客地址受理；确认到退租块后，余款记给该地址。确认范围内的未确认登记会一并计入本次租金，已确认块不再接收变动。</p>
   </div>
 
 </div>
@@ -81,6 +95,7 @@
     <div class="kv" style="margin-top:14px">
       <span>块</span><b>{{ q.block_no }}</b>
       <span>块末持有人</span><b class="addr">{{ q.holder or "—" }}</b>
+      <span>块末租客</span><b class="addr">{{ q.tenant or "—" }}</b>
       <span>租客可用</span>
         {% if q.usable %}<b><span class="pill good">可用</span></b>
         {% else %}<b><span class="pill bad">不可用（{{ q.status }}）</span></b>{% endif %}
@@ -102,8 +117,14 @@
         <tr>
           <td class="muted">{{ e.id }}</td>
           <td>{{ e.block_no }}</td>
-          <td>{{ "过户" if e.kind == 'transfer' else "提前退租" }}</td>
-          <td class="addr">{{ e.new_holder if e.kind == 'transfer' else e.tenant }}</td>
+          <td>{% if e.kind == 'transfer' %}过户
+              {% elif e.kind == 'handover' %}租客交接
+              {% else %}提前退租{% endif %}</td>
+          <td class="addr">
+            {% if e.kind == 'transfer' %}{{ e.new_holder }}
+            {% elif e.kind == 'handover' %}{{ e.from_tenant }} → {{ e.to_tenant }}
+            {% else %}{{ e.tenant }}{% endif %}
+          </td>
           <td>{% if e.state == 'confirmed' %}<span class="pill good">已确认</span>
               {% else %}<span class="pill warn">未确认</span>{% endif %}</td>
         </tr>
