@@ -1,0 +1,86 @@
+{% extends "base.html" %}
+{% block title %}NPCG · 租金查询与领款{% endblock %}
+{% block body %}
+
+{% if error %}<div class="flash err">✗ {{ error }}</div>{% endif %}
+{% if message %}<div class="flash ok">✓ {{ message }}</div>{% endif %}
+
+<div class="card">
+  <h2>按地址查询已确认租金</h2>
+  <form class="inline" method="get" action="{{ url_for('rent_page') }}">
+    <input name="address" placeholder="持有人地址" value="{{ address }}" required style="flex:1;min-width:220px">
+    <button type="submit">查询</button>
+  </form>
+  <p class="hint">只显示已确认块产生的租金区间；每个区间应领款仅可支付一次。</p>
+</div>
+
+{% if address %}
+<div class="section card">
+  <h2>{{ address }} · 已确认租金</h2>
+  <div class="kv">
+    <span>确认高度</span><b>{{ confirmed }}</b>
+    <span>待领合计</span><b>{{ total_unclaimed }} 基础单位</b>
+  </div>
+
+  <div class="scroll" style="margin-top:14px">
+    <table>
+      <thead><tr>
+        <th>区间</th><th class="mono-num">块数</th><th class="mono-num">每块</th>
+        <th class="mono-num">金额</th><th>状态</th><th></th>
+      </tr></thead>
+      <tbody>
+      {% for s in segments %}
+        <tr>
+          <td>{{ s.first_block }} – {{ s.last_block }}</td>
+          <td class="mono-num">{{ s.last_block - s.first_block + 1 }}</td>
+          <td class="mono-num">{{ s.per_block }}</td>
+          <td class="mono-num">{{ s.per_block * (s.last_block - s.first_block + 1) }}</td>
+          <td>{% if s.claimed %}<span class="pill dim">已领</span>
+              {% else %}<span class="pill good">待领</span>{% endif %}</td>
+          <td>
+            {% if not s.claimed %}
+            <form class="inline" method="post" action="{{ url_for('claim_form') }}">
+              <input type="hidden" name="address" value="{{ address }}">
+              <input type="hidden" name="segment_id" value="{{ s.id }}">
+              <button class="ghost" type="submit">领取本段</button>
+            </form>
+            {% endif %}
+          </td>
+        </tr>
+      {% else %}
+        <tr><td colspan="6" class="muted">该地址暂无已确认租金</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+
+  {% if total_unclaimed > 0 %}
+  <form class="inline" method="post" action="{{ url_for('claim_form') }}" style="margin-top:14px">
+    <input type="hidden" name="address" value="{{ address }}">
+    <button type="submit">领取全部待领（{{ total_unclaimed }}）</button>
+  </form>
+  {% endif %}
+</div>
+
+<div class="section card">
+  <h2>领款记录</h2>
+  <div class="scroll">
+    <table>
+      <thead><tr><th>区间</th><th class="mono-num">金额</th><th>时间</th></tr></thead>
+      <tbody>
+      {% for c in claims %}
+        <tr>
+          <td>{{ c.first_block }} – {{ c.last_block }}</td>
+          <td class="mono-num">{{ c.amount }}</td>
+          <td class="muted">{{ c.created_at }}</td>
+        </tr>
+      {% else %}
+        <tr><td colspan="3" class="muted">该地址尚无领款记录</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endif %}
+
+{% endblock %}

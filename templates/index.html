@@ -1,0 +1,144 @@
+{% extends "base.html" %}
+{% block title %}NPCG · 总览{% endblock %}
+{% block body %}
+
+{% if error %}<div class="flash err">✗ {{ error }}</div>{% endif %}
+{% if message %}<div class="flash ok">✓ {{ message }}</div>{% endif %}
+
+<div class="grid">
+
+  <div class="card">
+    <h2>道具与租约</h2>
+    <div class="kv">
+      <span>道具</span><b>{{ item.name }}</b>
+      <span>令牌</span><b>{{ item.token }}</b>
+      <span>租客</span><b>{{ lease.tenant }}</b>
+      <span>租期</span><b>块 {{ lease.start_block }} – {{ lease_end }}（{{ lease.total_blocks }} 块）</span>
+      <span>每块租金</span><b>{{ lease.rent_per_block }} 基础单位</b>
+      <span>预付总额</span><b>{{ lease.prepaid_total }} 基础单位</b>
+    </div>
+    <p class="hint">每块租金归<b>块末持有人</b>；受让块即取得该块租金。租客在转手后照常使用。</p>
+  </div>
+
+  <div class="card">
+    <h2>状态</h2>
+    <div class="kv">
+      <span>确认高度</span><b>{{ confirmed }}</b>
+      <span>最新登记块</span><b>{{ latest_block }}</b>
+      <span>确认口径持有人</span><b class="addr">{{ settled_holder or "—" }}</b>
+      <span>确认口径租约</span>
+        {% if settled_status == 'active' %}<b><span class="pill good">可使用</span></b>
+        {% elif settled_status == 'terminated' %}<b><span class="pill bad">已退租停用</span></b>
+        {% elif settled_status == 'expired' %}<b><span class="pill warn">已到期</span></b>
+        {% else %}<b><span class="pill dim">{{ settled_status }}</span></b>{% endif %}
+      <span>当前持有人</span><b class="addr">{{ live_holder or "—" }}</b>
+      <span>当前租约</span>
+        {% if live_status == 'active' %}<b><span class="pill good">可使用</span></b>
+        {% elif live_status == 'terminated' %}<b><span class="pill bad">已退租停用</span></b>
+        {% elif live_status == 'expired' %}<b><span class="pill warn">已到期</span></b>
+        {% else %}<b><span class="pill dim">{{ live_status }}</span></b>{% endif %}
+    </div>
+    {% if termination %}
+      <p class="hint">提前退租登记于块 {{ termination.block_no }}（{{ "已确认" if termination.state == 'confirmed' else "未确认" }}）。
+      退回余款 {{ projected_refund }} 基础单位{% if refund_row %}（已确认入账 {{ refund_row.amount }}）{% endif %}。</p>
+    {% endif %}
+  </div>
+
+  <div class="card">
+    <h2>办理过户</h2>
+    <form class="inline" method="post" action="{{ url_for('transfer_form') }}">
+      <input name="block_no" type="number" min="1" placeholder="块高" required style="width:110px">
+      <input name="new_holder" placeholder="新持有人地址" required style="flex:1;min-width:160px">
+      <button type="submit">登记过户</button>
+    </form>
+    <p class="hint">块高须非递减，且大于确认高度；同块可多次过户，按登记顺序生效。</p>
+  </div>
+
+  <div class="card">
+    <h2>推进确认 / 提前退租</h2>
+    <form class="inline" method="post" action="{{ url_for('confirm_form') }}">
+      <input name="height" type="number" min="0" placeholder="确认到块高" required style="width:150px">
+      <button type="submit">推进确认高度</button>
+    </form>
+    <form class="inline" method="post" action="{{ url_for('terminate_form') }}" style="margin-top:10px">
+      <input name="block_no" type="number" min="1" placeholder="退租块高" required style="width:130px">
+      <input name="tenant" placeholder="租客地址" value="{{ lease.tenant }}" required style="flex:1;min-width:150px">
+      <button class="ghost" type="submit">提前退租</button>
+    </form>
+    <p class="hint">确认范围内的未确认登记会一并计入本次租金；已确认块不再接收变动。</p>
+  </div>
+
+</div>
+
+<div class="section card">
+  <h2>按块查询</h2>
+  <form class="inline" method="get" action="{{ url_for('index') }}">
+    <input name="block" type="number" min="1" placeholder="块高" value="{{ request.args.get('block','') }}" style="width:140px">
+    <button class="ghost" type="submit">查询该块</button>
+  </form>
+  {% if query_block %}
+    {% set q = query_block %}
+    <div class="kv" style="margin-top:14px">
+      <span>块</span><b>{{ q.block_no }}</b>
+      <span>块末持有人</span><b class="addr">{{ q.holder or "—" }}</b>
+      <span>租客可用</span>
+        {% if q.usable %}<b><span class="pill good">可用</span></b>
+        {% else %}<b><span class="pill bad">不可用（{{ q.status }}）</span></b>{% endif %}
+      <span>该块租金</span><b>{{ q.rent }} 基础单位</b>
+      <span>登记状态</span><b>{{ "已确认（冻结）" if q.confirmed else "未确认（可变动）" }}</b>
+    </div>
+  {% endif %}
+</div>
+
+<div class="section card">
+  <h2>变动账本</h2>
+  <div class="scroll">
+    <table>
+      <thead><tr>
+        <th>#</th><th>块</th><th>类型</th><th>对象</th><th>状态</th>
+      </tr></thead>
+      <tbody>
+      {% for e in events %}
+        <tr>
+          <td class="muted">{{ e.id }}</td>
+          <td>{{ e.block_no }}</td>
+          <td>{{ "过户" if e.kind == 'transfer' else "提前退租" }}</td>
+          <td class="addr">{{ e.new_holder if e.kind == 'transfer' else e.tenant }}</td>
+          <td>{% if e.state == 'confirmed' %}<span class="pill good">已确认</span>
+              {% else %}<span class="pill warn">未确认</span>{% endif %}</td>
+        </tr>
+      {% else %}
+        <tr><td colspan="5" class="muted">尚无变动</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<div class="section card">
+  <h2>已付款项</h2>
+  <div class="scroll">
+    <table>
+      <thead><tr>
+        <th>持有人</th><th>区间</th><th>金额</th><th>时间</th>
+      </tr></thead>
+      <tbody>
+      {% for c in claims %}
+        <tr>
+          <td class="addr">{{ c.holder }}</td>
+          <td>{{ c.first_block }} – {{ c.last_block }}</td>
+          <td class="mono-num">{{ c.amount }}</td>
+          <td class="muted">{{ c.created_at }}</td>
+        </tr>
+      {% else %}
+        <tr><td colspan="4" class="muted">尚无领款</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% if refunds %}
+    <p class="hint">已确认退租退款：{% for r in refunds %}块 {{ r.block_no }} → {{ r.tenant }}：{{ r.amount }} 基础单位{% if not loop.last %}；{% endif %}{% endfor %}</p>
+  {% endif %}
+</div>
+
+{% endblock %}

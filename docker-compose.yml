@@ -1,0 +1,14 @@
+services:
+  npcg:
+    build: .
+    image: npcg-lease-desk:dev
+    ports:
+      - "8000:8000"
+    environment:
+      - NPCG_DB=/data/npcg.db
+    volumes:
+      - npcg-data:/data
+    restart: unless-stopped
+
+volumes:
+  npcg-data:

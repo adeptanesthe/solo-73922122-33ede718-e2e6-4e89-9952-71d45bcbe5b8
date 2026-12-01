@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}NPCG 链游道具租约台{% endblock %}</title>
+<style>
+  :root {
+    --bg:#0f1216; --panel:#171c22; --panel2:#1e252d; --line:#2b3540;
+    --ink:#e6edf3; --dim:#95a3b3; --accent:#7cc4a5; --warn:#e0b05c;
+    --bad:#e07a7a; --good:#7cc4a5;
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink);
+         font:14px/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  header { padding:18px 24px; border-bottom:1px solid var(--line);
+           display:flex; gap:18px; align-items:baseline; flex-wrap:wrap; }
+  header h1 { font-size:17px; margin:0; letter-spacing:.3px; }
+  header nav a { color:var(--dim); text-decoration:none; margin-right:14px; }
+  header nav a:hover { color:var(--accent); }
+  .wrap { max-width:1120px; margin:0 auto; padding:20px 24px 60px; }
+  .grid { display:grid; gap:16px; grid-template-columns:repeat(2, minmax(0,1fr)); }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:10px;
+          padding:16px 18px; }
+  .card h2 { font-size:13px; text-transform:uppercase; letter-spacing:1.2px;
+             color:var(--dim); margin:0 0 12px; font-weight:600; }
+  .kv { display:grid; grid-template-columns:auto 1fr; gap:4px 14px; }
+  .kv span { color:var(--dim); }
+  .kv b { font-weight:600; }
+  .pill { display:inline-block; padding:2px 9px; border-radius:999px;
+          font-size:12px; border:1px solid var(--line); }
+  .pill.good { color:var(--good); border-color:#2f5a49; background:#14251d; }
+  .pill.warn { color:var(--warn); border-color:#5a4a2f; background:#251f14; }
+  .pill.bad  { color:var(--bad);  border-color:#5a2f2f; background:#251414; }
+  .pill.dim  { color:var(--dim); }
+  form.inline { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin:0; }
+  input, select { background:var(--panel2); border:1px solid var(--line); color:var(--ink);
+                  border-radius:7px; padding:7px 9px; font:inherit; }
+  input:focus { outline:1px solid var(--accent); border-color:var(--accent); }
+  button { background:var(--accent); color:#0b1410; border:0; border-radius:7px;
+           padding:7px 13px; font:inherit; font-weight:700; cursor:pointer; }
+  button.ghost { background:transparent; color:var(--ink); border:1px solid var(--line); }
+  button.ghost:hover { border-color:var(--accent); color:var(--accent); }
+  .flash { margin:0 0 16px; padding:10px 14px; border-radius:8px; border:1px solid var(--line); }
+  .flash.err { background:#2a1616; border-color:#5a2f2f; color:#f0b7b7; }
+  .flash.ok  { background:#14251d; border-color:#2f5a49; color:#b9e5cf; }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th, td { text-align:left; padding:7px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { color:var(--dim); font-weight:600; font-size:12px; text-transform:uppercase; letter-spacing:.8px; }
+  tbody tr:hover { background:var(--panel2); }
+  .mono-num { text-align:right; font-variant-numeric:tabular-nums; }
+  .muted { color:var(--dim); }
+  .section { margin-top:22px; }
+  .scroll { max-height:340px; overflow:auto; border:1px solid var(--line); border-radius:8px; }
+  .hint { color:var(--dim); font-size:12px; margin-top:10px; }
+  .addr { color:var(--accent); }
+  .rule { color:var(--dim); font-size:12px; }
+  @media (max-width: 780px) { .grid { grid-template-columns:1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>NPCG · 链游道具租约台</h1>
+  <nav>
+    <a href="{{ url_for('index') }}">总览 / 账本</a>
+    <a href="{{ url_for('rent_page') }}">租金查询与领款</a>
+  </nav>
+  <span class="muted">离线演练 · SQLite 记账</span>
+</header>
+<div class="wrap">
+  {% block body %}{% endblock %}
+</div>
+</body>
+</html>
